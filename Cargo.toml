@@ -1,0 +1,13 @@
+[package]
+name = "appreklee"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Голосовой повтор — запись голоса и зацикленное проигрывание дублей"
+repository = "https://github.com/serhii1staf/appreklee"
+
+[dependencies]
+cpal = "0.18"
+
+[profile.release]
+strip = true
