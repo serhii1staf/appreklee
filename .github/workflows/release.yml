@@ -16,115 +16,45 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Тесты
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Установка системных библиотек
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libasound2-dev pkg-config \
-            libgtk-3-dev libatk1.0-dev \
-            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-            libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri libfontconfig1-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            xvfb xauth
-      - name: cargo test
-        run: cargo test --verbose 2>&1 | tee test.log
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: log-test
-          path: test.log
-          if-no-files-found: ignore
-
   build:
-    name: Сборка (${{ matrix.asset }})
-    needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            bin: appreklee
-            asset: linux-x86_64
-          - os: windows-2022
-            bin: appreklee.exe
-            asset: windows-x86_64.exe
-          - os: macos-15
-            bin: appreklee
-            asset: macos-aarch64
-          - os: macos-15-intel
-            bin: appreklee
-            asset: macos-x86_64
-    runs-on: ${{ matrix.os }}
+    name: Сборка Windows
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Установка системных библиотек (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libasound2-dev pkg-config \
-            libgtk-3-dev libatk1.0-dev \
-            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-            libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri libfontconfig1-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            xvfb xauth
+      - name: Тесты
+        shell: bash
+        run: cargo test --verbose 2>&1 | tee test.log
       - name: Сборка release
+        shell: bash
         run: cargo build --release 2>&1 | tee build.log
       - name: Проверка --help
         shell: bash
-        run: ./target/release/${{ matrix.bin }} --help
-      - name: Проверка запуска окна (Linux, xvfb)
-        if: runner.os == 'Linux'
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/release/appreklee --smoke 2>&1 | tee -a build.log
-      - name: Упаковка (Linux и Windows)
-        if: runner.os != 'macOS'
+        run: ./target/release/appreklee.exe --help
+      - name: Упаковка
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/release/${{ matrix.bin }}" "dist/appreklee-${{ matrix.asset }}"
-          if [ "${{ runner.os }}" != "Windows" ]; then
-            chmod +x "dist/appreklee-${{ matrix.asset }}"
-          fi
-      - name: Упаковка (macOS, приложение .app)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          rm -rf build-app
-          mkdir -p build-app/Appreklee.app/Contents/MacOS
-          cp target/release/appreklee build-app/Appreklee.app/Contents/MacOS/appreklee
-          sed "s/__VERSION__/$V/g" macos/Info.plist > build-app/Appreklee.app/Contents/Info.plist
-          codesign --force -s - build-app/Appreklee.app
-          mkdir -p dist
-          cd build-app
-          zip -qry "../dist/appreklee-${{ matrix.asset }}.zip" Appreklee.app
+          cp target/release/appreklee.exe "dist/appreklee-windows-x86_64.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: appreklee-${{ matrix.asset }}
+          name: appreklee-windows-x86_64
           path: dist/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: log-build-${{ matrix.asset }}
-          path: build.log
+          name: log-windows
+          path: |
+            test.log
+            build.log
           if-no-files-found: ignore
 
   release:
     name: Релиз
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, build]
-    runs-on: ubuntu-22.04
+    needs: build
+    runs-on: windows-2022
     permissions:
       contents: write
     steps:
@@ -134,6 +64,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Создание релиза и загрузка файлов
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

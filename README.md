@@ -1,34 +1,21 @@
 # Голосовой повтор (appreklee)
 
 Простое приложение с **нормальным окном** (не терминал) для записи голоса и
-зацикленного проигрывания дублей. Windows, Linux, macOS.
+зацикленного проигрывания дублей. **Windows 10/11 (64 бит).**
 
 Записали фразу — она повторяется каждые N секунд. Записали вторую, третью —
 программа проигрывает их **по очереди** и зацикливает всю очередь.
 
 ## Скачать
 
-Готовые сборки — на странице [Releases](https://github.com/serhii1staf/appreklee/releases):
+Готовая сборка — на странице [Releases](https://github.com/serhii1staf/appreklee/releases):
 
 | Файл | Система |
 |------|---------|
 | `appreklee-windows-x86_64.exe` | Windows 10/11 (64 бит) |
-| `appreklee-linux-x86_64` | Linux (x86_64) |
-| `appreklee-macos-aarch64.zip` | macOS, Apple Silicon (M1–M4) |
-| `appreklee-macos-x86_64.zip` | macOS, Intel |
 
-### Запуск
-
-- **Windows:** скачайте `.exe` и запустите — откроется окно приложения.
-- **Linux:**
-  ```bash
-  chmod +x appreklee-linux-x86_64
-  ./appreklee-linux-x86_64
-  ```
-- **macOS:** распакуйте `.zip`, получите `Appreklee.app`. Приложение не
-  подписано Apple, поэтому при первом запуске: правый клик → **Открыть**
-  (или `xattr -d com.apple.quarantine Appreklee.app`). macOS спросит
-  разрешение на микрофон — согласитесь.
+Скачайте `.exe`, запустите — откроется окно приложения. Ничего
+устанавливать не нужно.
 
 ## Как пользоваться
 
@@ -42,26 +29,23 @@
 4. **▶ Проигрывать** — дубли идут по очереди, после последнего снова первый.
    Под кнопкой видно, какой дубль сейчас играет. **■ Остановить** — стоп.
 5. Флажок **«Не давать экрану гаснуть и компьютеру — спать»** — пока включён,
-   экран не погаснет и система не уйдёт в сон (работает на Windows, macOS
-   и Linux через systemd/D-Bus).
+   экран не погаснет и система не уйдёт в сон (Windows
+   `SetThreadExecutionState`).
 
 Все записи хранятся в папке `dubli/` (WAV-файлы) **рядом с программой**,
 поэтому перезапуск не теряет дубли.
 
-## Сборка из исходников
+## Сборка из исходников (Windows)
 
-Нужен [Rust](https://rustup.rs). В Linux — ещё системные библиотеки:
+Нужен [Rust](https://rustup.rs):
 
-```bash
-# Debian/Ubuntu
-sudo apt-get install libasound2-dev pkg-config \
-  libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
-  libgl1-mesa-dev libegl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
-
+```powershell
 cargo test            # логика очереди/интервалов/WAV без аудио и окна
 cargo build --release
-./target/release/appreklee
+.\target\release\appreklee.exe
 ```
+
+Исходники кроссплатформенные, но официальная сборка — только Windows.
 
 Библиотеки: [`cpal`](https://github.com/RustAudio/cpal) — звук,
 [`eframe`/`egui`](https://github.com/emilk/egui) — окно,
@@ -71,15 +55,13 @@ cargo build --release
 ## CI и релизы
 
 Сборка и релиз автоматизированы через GitHub Actions
-(`.github/workflows/release.yml`):
+(`.github/workflows/release.yml`), всё на раннере `windows-2022`:
 
-- при каждом push в ветку `arena/70612555-appreklee` — тесты и сборка под
-  Linux, Windows, macOS (Apple Silicon и Intel), на Linux ещё и проверка
-  реального запуска окна под Xvfb;
-- при push тега `v*` — те же сборки плюс автоматический релиз с готовыми
-  бинарниками:
+- при каждом push в ветку `arena/70612555-appreklee` — тесты и сборка
+  `.exe`;
+- при push тега `v*` — то же самое плюс автоматический релиз:
 
-  ```bash
+  ```powershell
   git tag v0.3.0
   git push origin v0.3.0
   ```
