@@ -1,0 +1,77 @@
+name: Сборка и релиз
+
+on:
+  push:
+    branches:
+      - arena/70612555-appreklee
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Сборка Windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Тесты
+        shell: bash
+        run: cargo test --verbose 2>&1 | tee test.log
+      - name: Сборка release
+        shell: bash
+        run: cargo build --release 2>&1 | tee build.log
+      - name: Проверка --help
+        shell: bash
+        run: ./target/release/appreklee.exe --help
+      - name: Упаковка
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/appreklee.exe "dist/appreklee-windows-x86_64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appreklee-windows-x86_64
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: log-windows
+          path: |
+            test.log
+            build.log
+          if-no-files-found: ignore
+
+  release:
+    name: Релиз
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Создание релиза и загрузка файлов
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "Голосовой повтор $GITHUB_REF_NAME" \
+              --notes-file RELEASE_NOTES.md
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

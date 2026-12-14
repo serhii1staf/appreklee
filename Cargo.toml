@@ -1,0 +1,21 @@
+[package]
+name = "appreklee"
+version = "0.2.0"
+edition = "2021"
+description = "Голосовой повтор — запись голоса и зацикленное проигрывание дублей"
+repository = "https://github.com/serhii1staf/appreklee"
+
+[dependencies]
+cpal = "0.18"
+eframe = { version = "0.38", default-features = false, features = [
+    "glow",
+    "wayland",
+    "x11",
+    "default_fonts",
+    "system_fonts",
+    "clipboard",
+] }
+keepawake = "0.6"
+
+[profile.release]
+strip = true
