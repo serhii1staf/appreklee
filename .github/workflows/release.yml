@@ -82,7 +82,9 @@ jobs:
         run: ./target/release/${{ matrix.bin }} --help
       - name: Проверка запуска окна (Linux, xvfb)
         if: runner.os == 'Linux'
-        run: timeout 60 xvfb-run -a ./target/release/appreklee --smoke
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/release/appreklee --smoke 2>&1 | tee -a build.log
       - name: Упаковка (Linux и Windows)
         if: runner.os != 'macOS'
         shell: bash
