@@ -25,7 +25,13 @@ jobs:
       - name: Установка ALSA
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - name: cargo test
-        run: cargo test --verbose
+        run: cargo test --verbose 2>&1 | tee test.log
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: log-test
+          path: test.log
+          if-no-files-found: ignore
 
   build:
     name: Сборка (${{ matrix.asset }})
@@ -54,7 +60,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - name: Сборка release
-        run: cargo build --release
+        run: cargo build --release 2>&1 | tee build.log
       - name: Проверка запуска
         shell: bash
         run: |
@@ -73,6 +79,12 @@ jobs:
           name: appreklee-${{ matrix.asset }}
           path: dist/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: log-build-${{ matrix.asset }}
+          path: build.log
+          if-no-files-found: ignore
 
   release:
     name: Релиз

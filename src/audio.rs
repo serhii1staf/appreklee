@@ -59,7 +59,7 @@ fn build_in<T>(
     conv: fn(T) -> f32,
 ) -> Result<Stream, cpal::Error>
 where
-    T: cpal::SizedSample,
+    T: cpal::SizedSample + 'static,
 {
     let channels = config.channels.max(1) as usize;
     device.build_input_stream::<T, _, _>(
@@ -145,7 +145,7 @@ fn build_out<T>(
     conv: fn(f32) -> T,
 ) -> Result<Stream, cpal::Error>
 where
-    T: cpal::SizedSample,
+    T: cpal::SizedSample + 'static,
 {
     let channels = config.channels.max(1) as usize;
     let mut mono: Vec<f32> = Vec::new();
