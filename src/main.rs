@@ -1,207 +1,338 @@
 //! «Голосовой повтор» — запись голоса и зацикленное проигрывание дублей.
+//! Настоящее окно (egui/eframe), без консоли.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
 mod player;
 mod wav;
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use eframe::egui;
 use player::Take;
 
-fn main() {
-    #[cfg(windows)]
-    enable_utf8_console();
+const APP_NAME: &str = "Голосовой повтор";
 
+fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_help();
-        return;
+        return Ok(());
+    }
+    let smoke = args.iter().any(|a| a == "--smoke");
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([440.0, 620.0])
+            .with_min_inner_size([380.0, 520.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, smoke)))),
+    )
+}
+
+struct App {
+    takes: Vec<Take>,
+    dir: PathBuf,
+    interval: f64,
+    recorder: Option<audio::Recorder>,
+    playback: Option<audio::Playback>,
+    keep_awake: Option<keepawake::KeepAwake>,
+    status: String,
+    smoke: bool,
+}
+
+impl App {
+    fn new(_cc: &eframe::CreationContext<'_>, smoke: bool) -> Self {
+        let dir = PathBuf::from("dubli");
+        let (takes, warnings) = load_takes(&dir);
+        let mut status = if takes.is_empty() {
+            "Готово. Нажмите «Записать» и говорите.".to_string()
+        } else {
+            format!("Загружено дублей: {}", takes.len())
+        };
+        if let Some(w) = warnings.first() {
+            status = format!("{status} ({w})");
+        }
+        Self {
+            takes,
+            dir,
+            interval: 1.0,
+            recorder: None,
+            playback: None,
+            keep_awake: None,
+            status,
+            smoke,
+        }
     }
 
-    println!("=== Голосовой повтор ===");
-    println!("Запишите голос и проигрывайте дубли по очереди, с зацикливанием.");
-    println!("Подсказка: сначала запишите дубль (пункт 1), затем запустите повтор (пункт 2).");
-
-    let dir = PathBuf::from("dubli");
-    let mut takes = load_takes(&dir);
-    if !takes.is_empty() {
-        println!("Найдено дублей: {}.", takes.len());
-    }
-    let mut interval: f64 = 1.0;
-
-    loop {
-        println!("\n--- Главное меню ---");
-        println!("1. Записать новый дубль");
-        println!("2. Запустить повтор (по очереди, зацикленно)");
-        println!("3. Интервал повтора: {}", fmt_interval(interval));
-        println!("4. Показать дубли");
-        println!("5. Удалить дубль");
-        println!("0. Выход");
-
-        let choice = read_line("Ваш выбор: ");
-        match choice.as_str() {
-            "1" => record_take(&dir, &mut takes),
-            "2" => play_all(&takes, interval),
-            "3" => interval = choose_interval(interval),
-            "4" => list_takes(&takes),
-            "5" => delete_take(&dir, &mut takes),
-            "0" => {
-                println!("До свидания!");
-                break;
+    fn start_recording(&mut self) {
+        if self.playback.is_some() {
+            self.stop_playback();
+        }
+        match audio::start_recording() {
+            Ok(r) => {
+                self.recorder = Some(r);
+                self.status = "Идёт запись. Говорите в микрофон.".to_string();
             }
-            _ => println!("Пожалуйста, введите номер пункта меню."),
+            Err(e) => self.status = format!("Не удалось начать запись: {e}"),
         }
     }
-}
 
-fn record_take(dir: &Path, takes: &mut Vec<Take>) {
-    println!("\nГоворите в микрофон.");
-    let recorder = match audio::start_recording() {
-        Ok(r) => r,
-        Err(e) => {
-            println!("Не удалось начать запись: {e}.");
+    fn stop_and_save(&mut self) {
+        let Some(recorder) = self.recorder.take() else {
+            return;
+        };
+        let (samples, rate) = recorder.stop();
+        if samples.is_empty() {
+            self.status = "Запись пустая, дубль не сохранён.".to_string();
             return;
         }
-    };
-    let _ = read_line("Нажмите Enter, чтобы остановить запись: ");
-    let (samples, rate) = recorder.stop();
-    if samples.is_empty() {
-        println!("Запись получилась пустой, дубль не сохранён.");
-        return;
+        let id = next_id(&self.dir, &self.takes);
+        let duration = samples.len() as f64 / rate as f64;
+        if let Err(e) = fs::create_dir_all(&self.dir) {
+            self.status = format!("Не удалось создать папку dubli: {e}");
+        }
+        let path = self.dir.join(format!("dubl_{id:03}.wav"));
+        match wav::write_wav(&path, &samples, rate) {
+            Ok(()) => self.status = format!("Дубль {id} сохранён: {duration:.2} с."),
+            Err(e) => {
+                self.status = format!("Не удалось сохранить файл ({e}), но дубль остался в памяти.");
+            }
+        }
+        self.takes.push(Take { id, samples, rate });
     }
 
-    let id = next_id(dir, takes);
-    let duration = samples.len() as f64 / rate as f64;
-    if let Err(e) = fs::create_dir_all(dir) {
-        println!("⚠ Не удалось создать папку dubli: {e}");
-    }
-    let path = dir.join(format!("dubl_{id:03}.wav"));
-    match wav::write_wav(&path, &samples, rate) {
-        Ok(()) => println!("✅ Дубль {id} сохранён: {duration:.2} с."),
-        Err(e) => println!("⚠ Не удалось сохранить файл ({e}), но дубль остался в памяти."),
-    }
-    takes.push(Take { id, samples, rate });
-}
-
-fn play_all(takes: &[Take], interval: f64) {
-    if takes.is_empty() {
-        println!("Нет дублей. Сначала запишите голос (пункт 1).");
-        return;
-    }
-    let playback = match audio::start_playback(takes, interval) {
-        Ok(p) => p,
-        Err(e) => {
-            println!("Не удалось начать воспроизведение: {e}.");
+    fn start_playback(&mut self) {
+        if self.recorder.is_some() {
+            self.stop_and_save();
+        }
+        if self.takes.is_empty() {
+            self.status = "Нет дублей — сначала запишите голос.".to_string();
             return;
         }
-    };
-    println!(
-        "▶ Дублей: {}, интервал: {}. Дубли идут по очереди и зацикливаются.",
-        takes.len(),
-        fmt_interval(interval)
-    );
-    let _ = read_line("Нажмите Enter, чтобы остановить: ");
-    playback.stop();
-    println!("⏹ Остановлено.");
-}
-
-fn list_takes(takes: &[Take]) {
-    if takes.is_empty() {
-        println!("Дублей пока нет.");
-        return;
-    }
-    println!("Всего дублей: {}", takes.len());
-    for (i, t) in takes.iter().enumerate() {
-        let dur = t.samples.len() as f64 / t.rate as f64;
-        println!("  {}. Дубль {} — {:.2} с ({} Гц)", i + 1, t.id, dur, t.rate);
-    }
-}
-
-fn delete_take(dir: &Path, takes: &mut Vec<Take>) {
-    if takes.is_empty() {
-        println!("Удалять нечего — дублей нет.");
-        return;
-    }
-    list_takes(takes);
-    let answer = read_line("Введите номер дубля: ");
-    let id: u32 = match answer.parse() {
-        Ok(v) => v,
-        Err(_) => {
-            println!("Введите число — номер дубля из списка.");
-            return;
+        match audio::start_playback(&self.takes, self.interval) {
+            Ok(p) => {
+                self.playback = Some(p);
+                self.status = format!(
+                    "Воспроизведение запущено, интервал: {}.",
+                    fmt_interval(self.interval)
+                );
+            }
+            Err(e) => self.status = format!("Не удалось начать воспроизведение: {e}"),
         }
-    };
-    match takes.iter().position(|t| t.id == id) {
-        Some(i) => {
-            takes.remove(i);
-            let path = dir.join(format!("dubl_{id:03}.wav"));
+    }
+
+    fn stop_playback(&mut self) {
+        if let Some(p) = self.playback.take() {
+            p.stop();
+        }
+        self.status = "Воспроизведение остановлено.".to_string();
+    }
+
+    fn delete_take(&mut self, id: u32) {
+        if let Some(i) = self.takes.iter().position(|t| t.id == id) {
+            self.takes.remove(i);
+            let path = self.dir.join(format!("dubl_{id:03}.wav"));
             if path.exists() {
                 if let Err(e) = fs::remove_file(&path) {
-                    println!("⚠ Файл не удалился: {e}");
+                    self.status = format!("Файл не удалился: {e}");
                 }
             }
-            println!("✅ Дубль {id} удалён.");
+            self.status = format!("Дубль {id} удалён.");
         }
-        None => println!("Дубля с номером {id} нет."),
     }
-}
 
-fn choose_interval(current: f64) -> f64 {
-    println!("\nТекущий интервал: {}", fmt_interval(current));
-    println!(" 1) 0 с — подряд, без пауз");
-    println!(" 2) 0.5 с");
-    println!(" 3) 1 с");
-    println!(" 4) 2 с");
-    println!(" 5) 3 с");
-    println!(" 6) 5 с");
-    println!(" 7) 10 с");
-    println!(" 8) 15 с");
-    println!(" 9) 30 с");
-    println!(" 10) Свой интервал (в секундах)");
-    println!(" 0) Назад");
-    loop {
-        let answer = read_line("Ваш выбор: ");
-        let value = match answer.as_str() {
-            "0" => return current,
-            "1" => 0.0,
-            "2" => 0.5,
-            "3" => 1.0,
-            "4" => 2.0,
-            "5" => 3.0,
-            "6" => 5.0,
-            "7" => 10.0,
-            "8" => 15.0,
-            "9" => 30.0,
-            "10" => {
-                let input = read_line("Введите интервал в секундах: ");
-                match input.parse::<f64>() {
-                    Ok(v) if v.is_finite() && (0.0..=3600.0).contains(&v) => v,
-                    _ => {
-                        println!("Введите число от 0 до 3600.");
-                        continue;
-                    }
+    fn set_keep_awake(&mut self, on: bool) {
+        if on {
+            match keepawake::Builder::default()
+                .display(true)
+                .idle(true)
+                .reason("Идёт запись или повтор голоса")
+                .app_name(APP_NAME)
+                .create()
+            {
+                Ok(handle) => {
+                    self.keep_awake = Some(handle);
+                    self.status = "Экран больше не будет гаснуть, компьютер не уйдёт в сон.".to_string();
                 }
+                Err(e) => self.status = format!("Не удалось включить режим: {e}"),
             }
-            _ => {
-                println!("Введите номер из списка.");
-                continue;
-            }
+        } else {
+            self.keep_awake = None;
+            self.status = "Обычный режим энергосбережения.".to_string();
+        }
+    }
+
+    fn ui_contents(&mut self, ui: &mut egui::Ui) {
+        ui.heading(APP_NAME);
+        ui.separator();
+
+        // --- Запись ---
+        let recording = self.recorder.is_some();
+        let rec_label = if recording {
+            let secs = self.recorder.as_ref().map_or(0.0, |r| r.seconds());
+            format!("■ Остановить запись ({secs:.1} с)")
+        } else {
+            "● Записать".to_string()
         };
-        println!("✅ Интервал: {}", fmt_interval(value));
-        return value;
+        let rec_clicked = ui
+            .add_sized(
+                [ui.available_width(), 46.0],
+                egui::Button::new(rec_label),
+            )
+            .clicked();
+        if rec_clicked {
+            if recording {
+                self.stop_and_save();
+            } else {
+                self.start_recording();
+            }
+        }
+        if self.recorder.is_some() {
+            ui.label("Говорите в микрофон…");
+        }
+
+        // --- Дубли ---
+        ui.separator();
+        ui.heading("Дубли");
+        if self.takes.is_empty() {
+            ui.label("Пока пусто — запишите первый дубль.");
+        }
+        let mut to_delete: Option<u32> = None;
+        for t in &self.takes {
+            ui.horizontal(|ui| {
+                let dur = t.samples.len() as f64 / t.rate as f64;
+                ui.label(format!("Дубль {} — {:.2} с", t.id, dur));
+                if ui.small_button("Удалить").clicked() {
+                    to_delete = Some(t.id);
+                }
+            });
+        }
+        if let Some(id) = to_delete {
+            self.delete_take(id);
+        }
+
+        // --- Интервал ---
+        ui.separator();
+        ui.heading("Интервал повтора");
+        ui.horizontal_wrapped(|ui| {
+            for (label, value) in [
+                ("0", 0.0),
+                ("0.5", 0.5),
+                ("1", 1.0),
+                ("2", 2.0),
+                ("5", 5.0),
+                ("10", 10.0),
+                ("30", 30.0),
+            ] {
+                ui.selectable_value(&mut self.interval, value, label);
+            }
+            ui.label("сек.");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Свой интервал:");
+            ui.add(
+                egui::DragValue::new(&mut self.interval)
+                    .range(0.0..=3600.0)
+                    .speed(0.1)
+                    .suffix(" с"),
+            );
+        });
+        ui.label(format!(
+            "Каждый дубль повторяется через {}.",
+            fmt_interval(self.interval)
+        ));
+
+        // --- Воспроизведение ---
+        ui.separator();
+        let playing = self.playback.is_some();
+        let play_label = if playing {
+            "■ Остановить"
+        } else {
+            "▶ Проигрывать (по очереди, зацикленно)"
+        };
+        let play_clicked = ui
+            .add_sized(
+                [ui.available_width(), 46.0],
+                egui::Button::new(play_label),
+            )
+            .clicked();
+        if play_clicked {
+            if playing {
+                self.stop_playback();
+            } else {
+                self.start_playback();
+            }
+        }
+        if let Some(pb) = &self.playback {
+            let (cur, n) = pb.current_take();
+            ui.label(format!("▶ Сейчас играет дубль {cur} из {n}"));
+        }
+
+        // --- Не давать экрану гаснуть ---
+        ui.separator();
+        let mut awake = self.keep_awake.is_some();
+        if ui
+            .checkbox(&mut awake, "Не давать экрану гаснуть и компьютеру — спать")
+            .changed()
+        {
+            self.set_keep_awake(awake);
+        }
+
+        // --- Статус ---
+        ui.separator();
+        ui.label(egui::RichText::new(self.status.as_str()).weak());
     }
 }
 
-fn load_takes(dir: &Path) -> Vec<Take> {
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.smoke {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                self.ui_contents(ui);
+            });
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if let Some(r) = self.recorder.take() {
+            let _ = r.stop();
+        }
+        if let Some(p) = self.playback.take() {
+            p.stop();
+        }
+        self.keep_awake = None;
+    }
+}
+
+// ---------- Вспомогательные ----------
+
+fn load_takes(dir: &Path) -> (Vec<Take>, Vec<String>) {
     let mut takes = Vec::new();
+    let mut warnings = Vec::new();
     if !dir.exists() {
-        return takes;
+        return (takes, warnings);
     }
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
-        Err(_) => return takes,
+        Err(e) => {
+            warnings.push(format!("не прочитана папка dubli: {e}"));
+            return (takes, warnings);
+        }
     };
     let mut files: Vec<(u32, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
@@ -218,10 +349,10 @@ fn load_takes(dir: &Path) -> Vec<Take> {
     for (id, path) in files {
         match wav::read_wav(&path) {
             Ok((samples, rate)) => takes.push(Take { id, samples, rate }),
-            Err(e) => println!("⚠ Не удалось прочитать {:?}: {e}", path),
+            Err(e) => warnings.push(format!("не прочитан {:?}: {e}", path)),
         }
     }
-    takes
+    (takes, warnings)
 }
 
 fn next_id(dir: &Path, takes: &[Take]) -> u32 {
@@ -246,7 +377,7 @@ fn next_id(dir: &Path, takes: &[Take]) -> u32 {
 
 fn fmt_interval(v: f64) -> String {
     if v == 0.0 {
-        "0 с — подряд, без пауз".to_string()
+        "0 с (сразу подряд)".to_string()
     } else if (v - v.round()).abs() < f64::EPSILON {
         format!("{} с", v.round())
     } else {
@@ -254,45 +385,18 @@ fn fmt_interval(v: f64) -> String {
     }
 }
 
-fn read_line(prompt: &str) -> String {
-    print!("{prompt}");
-    let _ = io::stdout().flush();
-    let mut line = String::new();
-    match io::stdin().read_line(&mut line) {
-        Ok(0) => {
-            println!();
-            std::process::exit(0);
-        }
-        Ok(_) => line.trim().to_string(),
-        Err(_) => std::process::exit(0),
-    }
-}
-
 fn print_help() {
-    println!("Голосовой повтор (appreklee) — запись голоса и зацикленное проигрывание.");
-    println!();
-    println!("Использование:");
-    println!("  appreklee          — запуск в интерактивном режиме");
-    println!("  appreklee --help   — эта справка");
-    println!();
-    println!("Меню:");
-    println!("  1 — записать новый дубль с микрофона");
-    println!("  2 — проиграть все дубли по очереди (зацикленно)");
-    println!("  3 — интервал повтора: 0, 0.5, 1, 2, 3, 5, 10, 15, 30 с или свой");
-    println!("  4 — список дублей");
-    println!("  5 — удалить дубль");
-    println!("  0 — выход");
-    println!();
-    println!("Записи сохраняются в папку dubli/ рядом с программой.");
-}
+    let text = "\
+Голосовой повтор (appreklee) — запись голоса и зацикленное проигрывание дублей.
 
-#[cfg(windows)]
-fn enable_utf8_console() {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn SetConsoleOutputCP(code_page: u32) -> i32;
-    }
-    unsafe {
-        SetConsoleOutputCP(65001);
-    }
+Использование:
+  appreklee          — открыть окно приложения
+  appreklee --help   — эта справка
+  appreklee --smoke  — самопроверка запуска (для CI)
+
+Записи сохраняются в папку dubli/ рядом с программой.
+";
+    let mut out = std::io::stdout();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
 }

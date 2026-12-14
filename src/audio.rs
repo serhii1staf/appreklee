@@ -1,9 +1,7 @@
 //! Запись с микрофона и воспроизведение через cpal.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
@@ -50,6 +48,12 @@ fn out_u32(v: f32) -> u32 {
     ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * 4294967295.0).round() as u32
 }
 
+/// Пишет ошибки в stderr, не паникуя, если stderr недоступен
+/// (в Windows-приложении без консоли).
+fn log_err(msg: String) {
+    let _ = writeln!(std::io::stderr(), "{msg}");
+}
+
 // ---------- Запись ----------
 
 fn build_in<T>(
@@ -78,7 +82,7 @@ where
                 guard.push(acc / channels as f32);
             }
         },
-        move |err: cpal::Error| eprintln!("Ошибка записи: {err}"),
+        move |err: cpal::Error| log_err(format!("Ошибка записи: {err}")),
         None,
     )
 }
@@ -98,6 +102,16 @@ impl Recorder {
             std::mem::take(&mut *guard)
         };
         (samples, self.rate)
+    }
+
+    /// Сколько секунд уже записано.
+    pub fn seconds(&self) -> f64 {
+        let guard = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+        if self.rate == 0 {
+            0.0
+        } else {
+            guard.len() as f64 / self.rate as f64
+        }
     }
 }
 
@@ -172,7 +186,7 @@ where
                 *rest = conv(0.0);
             }
         },
-        move |err: cpal::Error| eprintln!("Ошибка воспроизведения: {err}"),
+        move |err: cpal::Error| log_err(format!("Ошибка воспроизведения: {err}")),
         None,
     )
 }
@@ -180,19 +194,17 @@ where
 pub struct Playback {
     stream: Stream,
     player: Arc<Mutex<Player>>,
-    stop_flag: Arc<AtomicBool>,
-    monitor: JoinHandle<()>,
 }
 
 impl Playback {
     pub fn stop(self) {
-        self.stop_flag.store(true, Ordering::SeqCst);
-        {
-            let mut p = self.player.lock().unwrap_or_else(|e| e.into_inner());
-            p.playing = false;
-        }
         drop(self.stream);
-        let _ = self.monitor.join();
+    }
+
+    /// (номер текущего дубля с 1, всего дублей).
+    pub fn current_take(&self) -> (usize, usize) {
+        let p = self.player.lock().unwrap_or_else(|e| e.into_inner());
+        (p.current(), p.count())
     }
 }
 
@@ -236,31 +248,5 @@ pub fn start_playback(takes: &[Take], interval_secs: f64) -> Result<Playback, St
         .play()
         .map_err(|e| format!("не удалось запустить воспроизведение: {e}"))?;
 
-    // Фоновый поток показывает, какой дубль сейчас играет.
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let monitor = {
-        let player = Arc::clone(&player);
-        let stop_flag = Arc::clone(&stop_flag);
-        thread::spawn(move || {
-            let mut last = 0usize;
-            while !stop_flag.load(Ordering::SeqCst) {
-                let (cur, n) = {
-                    let p = player.lock().unwrap_or_else(|e| e.into_inner());
-                    (p.current(), p.count())
-                };
-                if cur != last {
-                    println!("▶ Сейчас играет дубль {cur} из {n}");
-                    last = cur;
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-        })
-    };
-
-    Ok(Playback {
-        stream,
-        player,
-        stop_flag,
-        monitor,
-    })
+    Ok(Playback { stream, player })
 }

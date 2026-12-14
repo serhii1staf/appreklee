@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>ru.appreklee.loopvoice</string>
+	<key>CFBundleName</key>
+	<string>Голосовой повтор</string>
+	<key>CFBundleDisplayName</key>
+	<string>Голосовой повтор</string>
+	<key>CFBundleExecutable</key>
+	<string>appreklee</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Приложению нужен микрофон, чтобы записывать ваши дубли.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

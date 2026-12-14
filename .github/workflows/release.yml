@@ -22,8 +22,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Установка ALSA
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Установка системных библиотек
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev pkg-config \
+            libgtk-3-dev libatk1.0-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri libfontconfig1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            xvfb xauth
       - name: cargo test
         run: cargo test --verbose 2>&1 | tee test.log
       - uses: actions/upload-artifact@v4
@@ -56,17 +64,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Установка ALSA
+      - name: Установка системных библиотек (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev pkg-config \
+            libgtk-3-dev libatk1.0-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri libfontconfig1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            xvfb xauth
       - name: Сборка release
         run: cargo build --release 2>&1 | tee build.log
-      - name: Проверка запуска
+      - name: Проверка --help
         shell: bash
-        run: |
-          ./target/release/${{ matrix.bin }} --help
-          echo 0 | ./target/release/${{ matrix.bin }}
-      - name: Упаковка
+        run: ./target/release/${{ matrix.bin }} --help
+      - name: Проверка запуска окна (Linux, xvfb)
+        if: runner.os == 'Linux'
+        run: timeout 60 xvfb-run -a ./target/release/appreklee --smoke
+      - name: Упаковка (Linux и Windows)
+        if: runner.os != 'macOS'
         shell: bash
         run: |
           mkdir -p dist
@@ -74,6 +92,20 @@ jobs:
           if [ "${{ runner.os }}" != "Windows" ]; then
             chmod +x "dist/appreklee-${{ matrix.asset }}"
           fi
+      - name: Упаковка (macOS, приложение .app)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          rm -rf build-app
+          mkdir -p build-app/Appreklee.app/Contents/MacOS
+          cp target/release/appreklee build-app/Appreklee.app/Contents/MacOS/appreklee
+          sed "s/__VERSION__/$V/g" macos/Info.plist > build-app/Appreklee.app/Contents/Info.plist
+          codesign --force -s - build-app/Appreklee.app
+          mkdir -p dist
+          cd build-app
+          zip -qry "../dist/appreklee-${{ matrix.asset }}.zip" Appreklee.app
       - uses: actions/upload-artifact@v4
         with:
           name: appreklee-${{ matrix.asset }}
